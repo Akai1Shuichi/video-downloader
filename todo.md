@@ -240,10 +240,50 @@ Chưa làm web, API hoặc queue. Chỉ hoàn thành năm việc sau:
 
 ---
 
+## KẾ HOẠCH — VIETSUB + LỒNG TIẾNG
+
+**Mục tiêu:** một lệnh `video-downloader dub "<link hoặc file>"` tải video, nhận diện lời nói, dịch sang tiếng Việt, tạo giọng đọc và xuất MP4 có phụ đề + lồng tiếng.
+
+**Ngoài phạm vi:** tự đăng bài, xóa watermark/logo, né kiểm tra bản quyền. Chỉ dùng với video bạn có quyền dùng lại.
+
+**Nguyên tắc:** mỗi khâu (nghe, dịch, đọc, ghép) là một module thay được. Kết quả trung gian nằm trong `<tên>.work/`; sửa `vi.srt` rồi chạy lại thì tool dùng bản đã sửa.
+
+Nhãn `[Opus]`/`[Sonnet]` là model dùng để **code** bước đó.
+
+### Mốc A — Luồng mỏng chạy từ đầu đến cuối
+
+Nghiệm thu: chạy `dub` với một link ngắn, nhận được MP4 xem được, có phụ đề và giọng Việt khớp nhau.
+
+- [x] **A1. Khung pipeline.** [Opus] — `src/video_downloader/dubbing/` và lệnh `dub`. Kết quả: test offline đạt (`tests/test_dubbing.py`), FFmpeg xuất được video dọc và ngang có phụ đề tiếng Việt. Nghe, dịch và đọc mới chạy bằng dịch vụ giả.
+- [x] **A2. Cài thư viện và chạy thật.** [Opus] — `dub downloads/aiChina.mp4 --preview 60` chạy trọn: SenseVoice → Gemini → ViBi (CapCut "Nam Trầm") → MP4. Đo thật cho 12 câu: CapCut 15 credit, MiniMax `speech-2.8-hd` 718 credit. Edge TTS bị ngắt kết nối, Gemini TTS miễn phí chỉ 10 câu/ngày.
+  - Phụ đề Việt đè lên phụ đề Trung có sẵn → B3 nên làm sớm. Chưa chạy video dài.
+- [ ] **A3. Chạy từ link thật.** [Sonnet] — mỗi nền tảng một link public, ghi kết quả vào đây.
+
+### Mốc B — Chất lượng đủ dùng
+
+Nghiệm thu: xem hết một video 1–3 phút mà không phải sửa tay quá vài câu.
+
+- [x] **B1. Dịch bằng AI theo ngữ cảnh.** [Opus] — `dubbing/gemini.py`, model `gemini-helium`, key trong `.env`. Đã dịch thật 12 câu của `aiChina.mp4`; vài câu nghe sai vẫn dịch sai theo.
+- [x] **B5. App trên máy.** [Opus] — lệnh `ui`, PyQt6, code ở `src/video_downloader/desktop/`, test `tests/test_desktop.py`. Ba trang: Tải video, Vietsub, Cài đặt. Kiểu dáng theo Editor Video AI (`TOOL/Editor AI App`), màu nhấn vàng đậm; mọi màu nằm trong `TOKENS` của `desktop/theme.py`. Quy tắc UX: xem skill `desktop-ux` của app đó.
+- [x] **B6. Lấy lời thoại bằng OCR.** [Opus] — `dubbing/screen_text.py`, PP-OCRv4 qua onnxruntime, chọn trong app hoặc `--ocr`. 60 giây đầu của `aiChina.mp4`: đúng cả 25 câu, mất khoảng 10 giây. Chỉ đọc chữ nằm giữa, ở nửa dưới hình. 
+- [ ] **B2. Tách câu dài.** [Opus] — dùng word timestamps để chia đoạn quá dài; SenseVoice cũng trả `timestamps` theo token.
+- [x] **B3. Che phụ đề gốc.** [Opus] — `build_covers` trong `screen_text.py` tìm vùng chữ, `_cover_filters` trong `media.py` làm mờ đúng vùng và đúng lúc; phụ đề Việt nằm đè đúng chỗ. Bật trong app hoặc `--cover`.
+- [x] **B4. Tải link cho đúng.** [Opus] — chất lượng tính theo cạnh ngắn (sửa lỗi TikTok 480p), Douyin tải theo chất lượng đã chọn, có tiến độ, báo đúng khi video riêng tư, nhận link `modal_id`. Đã tải thật cả 4 nền tảng.
+
+### Mốc C — Làm nhiều video
+
+Nghiệm thu: đưa một file danh sách link, tool xử lý lần lượt, link lỗi không làm dừng cả lô.
+
+- [ ] **C1. Lệnh chạy theo danh sách.** [Sonnet] — đọc file `.txt`, in bảng tổng kết.
+
+**Thứ tự phụ thuộc:** A1 → B1 → A2 → A3 → B2–B4 (độc lập nhau) → C1.
+
+---
+
 ## SAU MVP 1 — CHƯA LÀM
 
 - [ ] MVP 2: FastAPI và job API local.
-- [ ] MVP 3: Web UI, preview metadata và progress realtime.
+- [ ] MVP 3: Web UI, preview metadata và progress realtime. (Tạm bỏ: dùng app trên máy, xem B5.)
 - [ ] MVP 4: Redis, worker queue, object storage và deploy.
 - [ ] MVP 5: Plugin/adapters riêng và tải playlist có giới hạn.
 

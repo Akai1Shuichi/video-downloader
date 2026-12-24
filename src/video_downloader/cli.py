@@ -3,7 +3,7 @@
 import json
 from dataclasses import asdict
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 from rich.console import Console
@@ -13,6 +13,17 @@ from rich.text import Text
 from video_downloader import __version__
 from video_downloader.doctor import run_environment_checks
 from video_downloader.downloader import DownloaderService
+from video_downloader.dubbing.gemini import (
+    DEFAULT_MODEL,
+    GeminiSpeechSynthesizer,
+    GeminiTranslator,
+)
+from video_downloader.dubbing.pipeline import DubbingPipeline, DubOptions
+from video_downloader.dubbing.sense_voice import SenseVoiceTranscriber
+from video_downloader.dubbing.speech import EdgeSpeechSynthesizer, SpeechSynthesizer
+from video_downloader.dubbing.transcriber import WhisperTranscriber
+from video_downloader.dubbing.translator import GoogleFreeTranslator
+from video_downloader.dubbing.vibi import VibiSpeechSynthesizer
 from video_downloader.errors import UnknownError, VideoDownloaderError
 from video_downloader.models import Browser, Quality
 from video_downloader.progress import TerminalProgressReporter
@@ -247,6 +258,169 @@ def info(
     for label, value in rows:
         table.add_row(label, Text(value))
     Console().print(table)
+
+
+@app.command()
+def dub(
+    source: Annotated[str, typer.Argument(help="Public video URL or path to a local video.")],
+    output: Annotated[
+        Path,
+        typer.Option("--output", "-o", help="Output directory.", file_okay=False, dir_okay=True),
+    ] = Path("downloads"),
+    quality: Annotated[
+        Quality,
+        typer.Option("--quality", help="Maximum quality when downloading from a URL."),
+    ] = "best",
+    ocr: Annotated[
+        bool,
+        typer.Option("--ocr", help="Read the subtitles in the picture instead of the speech."),
+    ] = False,
+    cover: Annotated[
+        bool, typer.Option("--cover", help="Blur the subtitles that are already in the picture.")
+    ] = False,
+    language: Annotated[
+        str | None,
+        typer.Option("--language", help="Spoken language, e.g. zh or en (default: detect)."),
+    ] = None,
+    engine: Annotated[
+        Literal["sensevoice", "whisper"],
+        typer.Option(
+            "--engine",
+            help="Speech recognition: sensevoice (zh, yue, en, ja, ko) or whisper (others).",
+        ),
+    ] = "sensevoice",
+    model: Annotated[
+        str,
+        typer.Option("--model", help="Whisper model: tiny, base, small, medium, large-v3-turbo."),
+    ] = "small",
+    translator: Annotated[
+        Literal["gemini", "google"],
+        typer.Option(
+            "--translator", help="gemini (needs GEMINI_API_KEY) or google (free, unofficial)."
+        ),
+    ] = "gemini",
+    gemini_model: Annotated[
+        str, typer.Option("--gemini-model", help="Gemini model used for translation.")
+    ] = DEFAULT_MODEL,
+    tts: Annotated[
+        Literal["vibi", "gemini", "edge"],
+        typer.Option(
+            "--tts",
+            help="Voice service: vibi (VIBI_API_KEY), gemini (GEMINI_API_KEY) or edge (no key).",
+        ),
+    ] = "vibi",
+    voice: Annotated[
+        Literal["female", "male"],
+        typer.Option("--voice", help="Voice for gemini and edge; vibi uses the one in .env."),
+    ] = "female",
+    original_volume: Annotated[
+        float,
+        typer.Option(
+            "--original-volume", min=0.0, max=1.0, help="Volume kept for the original audio."
+        ),
+    ] = 0.12,
+    add_voice: Annotated[
+        bool, typer.Option("--voice-over/--no-voice-over", help="Add the Vietnamese voice.")
+    ] = True,
+    add_subtitles: Annotated[
+        bool, typer.Option("--subtitles/--no-subtitles", help="Burn Vietnamese subtitles.")
+    ] = True,
+    preview: Annotated[
+        float | None,
+        typer.Option("--preview", min=1.0, help="Only process the first N seconds."),
+    ] = None,
+    redo: Annotated[
+        bool,
+        typer.Option("--redo", help="Start over; discards vi.srt including manual edits."),
+    ] = False,
+    cookies: Annotated[
+        Path | None,
+        typer.Option("--cookies", "-c", help="Path to a cookies.txt file.", dir_okay=False),
+    ] = None,
+    debug: Annotated[
+        bool, typer.Option("--debug", help="Show a traceback when an error occurs.")
+    ] = False,
+) -> None:
+    """Add Vietnamese subtitles and voice-over to a video from a URL or a local file."""
+    if not add_voice and not add_subtitles:
+        raise typer.BadParameter("Nothing to do: enable the voice-over or the subtitles.")
+
+    def report(message: str) -> None:
+        typer.echo(f"Status: {message}")
+
+    synthesizer: SpeechSynthesizer
+    if tts == "vibi":
+        synthesizer = VibiSpeechSynthesizer(status=report)
+    elif tts == "gemini":
+        synthesizer = GeminiSpeechSynthesizer(voice, status=report)
+    else:
+        synthesizer = EdgeSpeechSynthesizer(voice)
+    pipeline = DubbingPipeline(
+        transcriber=(
+            SenseVoiceTranscriber(report)
+            if engine == "sensevoice"
+            else WhisperTranscriber(model, report)
+        ),
+        translator=(
+            GeminiTranslator(gemini_model) if translator == "gemini" else GoogleFreeTranslator()
+        ),
+        synthesizer=synthesizer,
+        status=report,
+    )
+    options = DubOptions(
+        language=language,
+        add_voice=add_voice,
+        add_subtitles=add_subtitles,
+        original_volume=original_volume,
+        preview_seconds=preview,
+        redo=redo,
+        from_screen=ocr,
+        cover_original=cover,
+    )
+    try:
+        video = Path(source).expanduser()
+        if not video.is_file():
+            service = _create_service(TerminalProgressReporter(), None, None, cookies)
+            video = service.download(source, output, None, quality)
+        result = pipeline.run(video, output, options)
+    except KeyboardInterrupt:
+        typer.secho("Dubbing cancelled by user.", fg=typer.colors.YELLOW)
+        raise typer.Exit(code=130) from None
+    except VideoDownloaderError as exc:
+        if debug:
+            raise
+        _print_error("Dubbing failed", exc)
+        raise typer.Exit(code=exc.exit_code) from None
+    except typer.BadParameter:
+        raise
+    except Exception:
+        if debug:
+            raise
+        error = UnknownError("Unexpected error. Re-run with --debug for details.")
+        _print_error("Dubbing failed", error)
+        raise typer.Exit(code=error.exit_code) from None
+
+    typer.secho(f"Vietnamese video: {result.video}", fg=typer.colors.GREEN)
+    typer.echo(f"Edit subtitles and run again to correct them: {result.subtitles}")
+
+
+@app.command()
+def ui(
+    output: Annotated[
+        Path,
+        typer.Option("--output", "-o", help="Video folder.", file_okay=False, dir_okay=True),
+    ] = Path("downloads"),
+) -> None:
+    """Open the desktop app."""
+    try:
+        from video_downloader.desktop.window import run_app
+    except ImportError as exc:
+        typer.secho(
+            f"Cannot load the desktop app ({exc}). Run: python -m pip install -e '.[dub,ui]'",
+            fg=typer.colors.RED,
+        )
+        raise typer.Exit(code=1) from None
+    raise typer.Exit(code=run_app(output))
 
 
 @app.command("set-cookie")

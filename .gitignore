@@ -16,6 +16,9 @@ logs/*
 *.log
 *cookie*.txt
 
+# Secrets
+.env
+
 # Downloaded media
 *.3gp
 *.aac

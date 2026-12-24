@@ -15,6 +15,7 @@ class ErrorCode(str, Enum):
     FFMPEG_MISSING = "FFMPEG_MISSING"
     POSTPROCESS_ERROR = "POSTPROCESS_ERROR"
     WRITE_ERROR = "WRITE_ERROR"
+    DUBBING_ERROR = "DUBBING_ERROR"
     UNKNOWN_ERROR = "UNKNOWN_ERROR"
 
 
@@ -80,6 +81,13 @@ class PostprocessError(DownloadError):
 class WriteError(DownloadError):
     code = ErrorCode.WRITE_ERROR
     exit_code = 10
+
+
+class DubbingError(VideoDownloaderError):
+    """Transcription, translation, speech synthesis, or rendering failed."""
+
+    code = ErrorCode.DUBBING_ERROR
+    exit_code = 11
 
 
 class UnknownError(VideoDownloaderError):

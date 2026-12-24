@@ -1,7 +1,7 @@
 """URL validation, normalization, and preliminary platform detection."""
 
 import re
-from urllib.parse import SplitResult, urlsplit, urlunsplit
+from urllib.parse import SplitResult, parse_qs, urlsplit, urlunsplit
 
 from video_downloader.errors import InvalidUrlError
 from video_downloader.models import Platform
@@ -14,7 +14,14 @@ PLATFORM_DOMAINS: tuple[tuple[Platform, tuple[str, ...]], ...] = (
 )
 
 _DOUYIN_VIDEO_PATH = re.compile(r"^/video/(?P<video_id>\d+)/?$")
+_LINK = re.compile(r"https?://[^\s<>\"'，。！？、；）】》]+", re.IGNORECASE)
 _MAX_UNSIGNED_64_BIT_ID = (1 << 64) - 1
+
+
+def extract_links(text: str) -> list[str]:
+    """Find the links in pasted text, such as the message made by a Share button."""
+    links = [match.rstrip(".,;:!?)]}") for match in _LINK.findall(text)]
+    return list(dict.fromkeys(links))
 
 
 def normalize_url(value: str) -> str:
@@ -44,9 +51,20 @@ def normalize_url(value: str) -> str:
     display_hostname = f"[{hostname}]" if ":" in hostname else hostname
     is_default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
     netloc = display_hostname if port is None or is_default_port else f"{display_hostname}:{port}"
-    normalized = SplitResult(scheme, netloc, parsed.path or "/", parsed.query, "")
+    normalized = _direct_douyin_url(
+        SplitResult(scheme, netloc, parsed.path or "/", parsed.query, "")
+    )
     _validate_platform_url(normalized)
     return urlunsplit(normalized)
+
+
+def _direct_douyin_url(parsed: SplitResult) -> SplitResult:
+    """Turn a video opened over a Douyin feed (``?modal_id=...``) into its own page."""
+    hostname = parsed.hostname or ""
+    video_id = parse_qs(parsed.query).get("modal_id", [""])[0]
+    if (hostname == "douyin.com" or hostname.endswith(".douyin.com")) and video_id.isdecimal():
+        return parsed._replace(path=f"/video/{video_id}", query="")
+    return parsed
 
 
 def _validate_platform_url(parsed: SplitResult) -> None:

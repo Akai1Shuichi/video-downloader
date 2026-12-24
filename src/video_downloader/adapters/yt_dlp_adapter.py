@@ -1,5 +1,7 @@
 """Thin adapter around the yt-dlp Python API."""
 
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -8,9 +10,14 @@ from yt_dlp.networking.impersonate import ImpersonateTarget
 from yt_dlp.utils import YoutubeDLError
 
 from video_downloader.cookies import ensure_netscape_cookie_file, get_default_cookie_file
-from video_downloader.errors import MediaValidationError, WriteError, map_external_error
+from video_downloader.errors import (
+    NetworkError,
+    VideoDownloaderError,
+    WriteError,
+    map_external_error,
+)
 from video_downloader.filename import build_safe_stem
-from video_downloader.format_selector import select_format
+from video_downloader.format_selector import QUALITY_LIMITS, quality_label, select_format
 from video_downloader.media_probe import MediaProbe, source_has_audio
 from video_downloader.models import Browser, Quality
 from video_downloader.progress import (
@@ -22,6 +29,9 @@ from video_downloader.progress import (
 from video_downloader.url_utils import detect_platform
 
 CHROME_IMPERSONATION = ImpersonateTarget("chrome")
+
+InfoCallback = Callable[[dict[str, Any]], None]
+"""Receives the yt-dlp metadata of a video just before its download starts."""
 
 
 class _SilentLogger:
@@ -48,7 +58,9 @@ class YtDlpAdapter:
         cookies_from_browser: Browser | None = None,
         browser_profile: str | None = None,
         cookies_file: Path | None = None,
+        info_callback: InfoCallback | None = None,
     ) -> None:
+        self._info_callback = info_callback
         self._media_probe = media_probe or MediaProbe()
         self._progress_callback = progress_callback
         self._browser_cookies = (
@@ -86,6 +98,8 @@ class YtDlpAdapter:
             if detect_platform(url) == "douyin":
                 try:
                     return self._get_douyin_metadata_via_browser(url)
+                except VideoDownloaderError:
+                    raise
                 except Exception:
                     raise mapped_error from exc
             raise mapped_error from exc
@@ -137,11 +151,13 @@ class YtDlpAdapter:
                     raise map_external_error(
                         RuntimeError("yt-dlp returned no video information.")
                     )
+                if self._info_callback:
+                    self._info_callback(info)
                 safe_stem = build_safe_stem(
                     title=str(info.get("title") or "video"),
                     video_id=str(info.get("id") or "unknown"),
                     custom_name=filename,
-                    quality_label=f"{quality}p" if quality != "best" else None,
+                    quality_label=quality_label(quality, info.get("width"), info.get("height")),
                 )
                 ydl.params["outtmpl"] = {
                     "default": str(output_dir / f"{safe_stem}.%(ext)s")
@@ -155,6 +171,8 @@ class YtDlpAdapter:
                     return self._download_douyin_via_browser(
                         url, output_dir, filename, quality
                     )
+                except VideoDownloaderError:
+                    raise
                 except Exception:
                     raise mapped_error from exc
             raise mapped_error from exc
@@ -166,19 +184,7 @@ class YtDlpAdapter:
             message = f"Download finished but no valid output file was found: {file_path}"
             raise WriteError(message)
         self._emit(ProgressEvent(ProgressStatus.VERIFYING))
-        probe_result = self._media_probe.verify(
-            file_path,
-            require_audio=source_has_audio(info),
-        )
-        if (
-            format_selection.maximum_height is not None
-            and probe_result.height is not None
-            and probe_result.height > format_selection.maximum_height
-        ):
-            raise MediaValidationError(
-                f"Downloaded video is {probe_result.height}p, which exceeds the requested "
-                f"{format_selection.maximum_height}p limit."
-            )
+        self._media_probe.verify(file_path, require_audio=source_has_audio(info))
         return file_path
 
     @staticmethod
@@ -235,16 +241,7 @@ class YtDlpAdapter:
     def _get_douyin_metadata_via_browser(self, url: str) -> dict[str, Any]:
         from video_downloader.browser_resolver import resolve_douyin_via_browser
 
-        media_info = resolve_douyin_via_browser(url)
-        return {
-            "id": media_info.video_id,
-            "title": media_info.title,
-            "platform": "douyin",
-            "uploader": media_info.uploader or "unknown",
-            "duration": media_info.duration_seconds,
-            "formats": [{"format_id": "direct", "ext": "mp4", "height": 1080}],
-            "webpage_url": url,
-        }
+        return _douyin_metadata(resolve_douyin_via_browser(url), url)
 
     def _download_douyin_via_browser(
         self,
@@ -253,28 +250,82 @@ class YtDlpAdapter:
         filename: str | None = None,
         quality: Quality = "best",
     ) -> Path:
-        from curl_cffi import requests
-
         from video_downloader.browser_resolver import resolve_douyin_via_browser
 
         media_info = resolve_douyin_via_browser(url)
+        if self._info_callback:
+            self._info_callback(_douyin_metadata(media_info, url))
+        stream = media_info.select(QUALITY_LIMITS[quality])
         safe_stem = build_safe_stem(
             title=media_info.title,
             video_id=media_info.video_id,
             custom_name=filename,
-            quality_label=f"{quality}p" if quality != "best" else None,
+            quality_label=quality_label(quality, stream.size, stream.size),
         )
-        file_path = output_dir / f"{safe_stem}.mp4"
-        self._emit(ProgressEvent(ProgressStatus.DOWNLOADING))
-        headers = {"Referer": "https://www.douyin.com/"}
-        response = requests.get(media_info.direct_url, headers=headers, impersonate="chrome")
-        file_path.write_bytes(response.content)
-
-        file_path = self._ensure_inside_output(file_path, output_dir)
-        if not file_path.is_file() or file_path.stat().st_size == 0:
-            message = f"Download finished but no valid output file was found: {file_path}"
-            raise WriteError(message)
-
+        file_path = self._ensure_inside_output(output_dir / f"{safe_stem}.mp4", output_dir)
+        if not file_path.is_file():
+            self._fetch_file(stream.urls, file_path)
         self._emit(ProgressEvent(ProgressStatus.VERIFYING))
-        self._media_probe.verify(file_path, require_audio=True)
+        self._media_probe.verify(file_path, require_audio=False)
         return file_path
+
+    def _fetch_file(self, urls: tuple[str, ...], target: Path) -> None:
+        """Stream the first address that works into ``target``, reporting progress."""
+        from curl_cffi import requests
+
+        partial = target.with_name(target.name + ".part")
+        problem = "no address"
+        for address in urls:
+            try:
+                with requests.Session(impersonate="chrome") as session:
+                    response = session.get(
+                        address,
+                        headers={"Referer": "https://www.douyin.com/"},
+                        stream=True,
+                        timeout=30,
+                    )
+                    if response.status_code not in (200, 206):
+                        problem = f"HTTP {response.status_code}"
+                        continue
+                    total = int(response.headers.get("Content-Length") or 0) or None
+                    received, started = 0, time.monotonic()
+                    with partial.open("wb") as out:
+                        for chunk in response.iter_content(chunk_size=256 * 1024):
+                            out.write(chunk)
+                            received += len(chunk)
+                            speed = received / max(time.monotonic() - started, 0.001)
+                            self._emit(
+                                ProgressEvent(
+                                    ProgressStatus.DOWNLOADING,
+                                    downloaded_bytes=received,
+                                    total_bytes=total,
+                                    speed=speed,
+                                    eta=round((total - received) / speed) if total else None,
+                                )
+                            )
+                if not received or (total and received != total):
+                    problem = "the file is incomplete"
+                    continue
+                partial.replace(target)
+                return
+            except requests.RequestsError as exc:
+                problem = str(exc)
+            finally:
+                partial.unlink(missing_ok=True)
+        raise NetworkError(f"Could not download the Douyin video: {problem}")
+
+
+def _douyin_metadata(media_info: Any, url: str) -> dict[str, Any]:
+    return {
+        "id": media_info.video_id,
+        "title": media_info.title,
+        "platform": "douyin",
+        "uploader": media_info.uploader or "unknown",
+        "duration": media_info.duration_seconds,
+        "thumbnail": media_info.thumbnail_url,
+        "formats": [
+            {"format_id": str(number), "ext": "mp4", "height": stream.size}
+            for number, stream in enumerate(media_info.streams)
+        ],
+        "webpage_url": url,
+    }

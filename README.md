@@ -42,6 +42,7 @@ video-downloader download "URL" --quiet
 ### Hỗ trợ Douyin (TikTok Trung Quốc) tự động
 
 Douyin áp dụng cơ chế xác thực phức tạp (`a_bogus`, `ttwid`). Tool đã tích hợp sẵn cơ chế **tự động phân giải qua trình duyệt (Browser Fallback)**:
+
 - Bạn chỉ cần chạy lệnh tải bình thường: `video-downloader download "DOUYIN_URL"`. Nếu yt-dlp gặp hạn chế, tool sẽ tự động khởi động một tiến trình trình duyệt ngắn hạn để bắt luồng video gốc không đóng dấu và lưu lại cookie cho các lần sau.
 - Bạn cũng có thể tự động lấy và làm mới cookie bất kỳ lúc nào bằng lệnh:
   ```bash
@@ -67,7 +68,8 @@ bị vô hiệu hóa. Nếu file hoàn chỉnh đã tồn tại, tool dùng lạ
 File `.part` được giữ lại để yt-dlp tiếp tục tải ở lần chạy sau.
 
 `--quality` nhận `best`, `1080`, `720` hoặc `480`; mặc định là `best`. Với một mức số,
-tool chọn bản tốt nhất không vượt quá mức đó và tự fallback xuống bản thấp hơn. Khi nguồn
+tool chọn bản tốt nhất không vượt quá mức đó, tính theo cạnh ngắn nên video dọc 1080x1920 là
+1080p. Nếu nguồn chỉ có bản lớn hơn, tool lấy bản nhỏ nhất trong số đó. Khi nguồn
 cung cấp các stream riêng, yt-dlp gọi FFmpeg để ghép video và audio, ưu tiên MP4/H.264/AAC.
 Sau tải, ffprobe bắt buộc xác nhận có video stream và có audio stream nếu nguồn có audio.
 
@@ -77,20 +79,70 @@ in đường dẫn kết quả. Lỗi mạng tạm thời và rate limit đượ
 1 rồi 2 giây; URL sai, video không tồn tại và nội dung cần đăng nhập không được retry.
 `Ctrl+C` kết thúc sạch với exit code 130. Dùng `--debug` khi cần traceback để điều tra lỗi.
 
+### Vietsub và lồng tiếng
+
+Cách dễ nhất là dùng app trên máy (PyQt6):
+
+```bash
+python -m pip install -e '.[dub,ui]'
+video-downloader ui
+```
+
+- **Tải video:** dán một hoặc nhiều link (cả đoạn chia sẻ cũng được), chọn chất lượng và thư mục.
+  App tải hai video cùng lúc, có tiến độ, dừng và thử lại.
+- **Vietsub:** chọn video, sửa lời dịch, rồi xuất với giọng đọc, phụ đề Việt và phần che phụ đề gốc.
+- **Cài đặt:** thư mục video, key Gemini và key ViBi.
+
+Các mục dưới đây dành cho dòng lệnh.
+
+Lệnh `dub` nhận link hoặc file có sẵn, rồi nhận diện lời nói, dịch sang tiếng Việt, tạo giọng
+đọc và xuất `<tên>.vi.mp4`:
+
+```bash
+python -m pip install -e '.[dub]'
+video-downloader dub "URL"
+video-downloader dub ./downloads/video.mp4 --preview 60
+video-downloader dub "URL" --voice male --original-volume 0
+```
+
+- Nhận diện lời nói chạy trên máy. Mặc định dùng SenseVoice (Trung, Quảng Đông, Anh, Nhật,
+  Hàn); lần đầu tool tải model 239 MB vào `~/.cache/video-downloader/models`.
+- Video có sẵn phụ đề in trên hình thì thêm `--ocr` (trong app: **Đọc chữ trên hình**). Tool đọc
+  chữ Trung hoặc Anh ở nửa dưới màn hình bằng PP-OCRv4, chạy trên máy; lần đầu tải 16 MB. Kết quả
+  để riêng với cách nghe tiếng: `<tên>.ocr.work/` và `<tên>.ocr.vi.mp4`.
+- `--cover` làm mờ phụ đề có sẵn trên hình và đặt phụ đề Việt vào đúng chỗ đó.
+- Video tiếng khác thì thêm `--engine whisper`. Lần đầu, faster-whisper tải model từ Hugging
+  Face (`small` khoảng 486 MB); đổi cỡ bằng `--model medium`.
+- Mặc định dịch bằng Gemini. Tạo key tại <https://aistudio.google.com/apikey>, chép `.env.example`
+  thành `.env` rồi dán key vào dòng `GEMINI_API_KEY=`. `.env` không được đưa vào git.
+- `--translator google` dùng Google Dịch miễn phí, không cần key nhưng có thể bị chặn.
+- Giọng đọc mặc định dùng ViBi (tính credit theo tài khoản): đặt `VIBI_API_KEY` trong `.env`.
+  Đổi giọng bằng các dòng `DEFAULT_VIBI_*`, cùng tên với project remotion.
+- `--tts gemini` dùng giọng Gemini; gói miễn phí chỉ cho 3 câu mỗi phút và 10 câu mỗi ngày.
+  `--tts edge` dùng giọng Microsoft, không cần key nhưng hay ngắt kết nối.
+- Lời thoại dạng chữ được gửi tới các dịch vụ này. Ở gói miễn phí, Google có thể dùng nội dung
+  gửi tới Gemini để cải thiện sản phẩm.
+- Khi dịch hoặc tạo giọng bị lỗi, chạy lại đúng lệnh cũ: lời thoại đã nghe và câu đã thu được
+  dùng lại.
+- Muốn sửa câu dịch, mở `<tên>.work/vi.srt`, sửa rồi chạy lại đúng lệnh cũ. Chỉ câu đã sửa được
+  thu lại. `--redo` làm lại từ đầu và xóa cả phần đã sửa tay.
+- `--no-voice-over` chỉ làm phụ đề; `--no-subtitles` chỉ lồng tiếng.
+
 ### Error code và exit code
 
-| Error code | Exit code | Ý nghĩa |
-| --- | ---: | --- |
-| `UNKNOWN_ERROR` | 1 | Lỗi chưa phân loại |
-| `INVALID_URL` | 2 | URL không hợp lệ |
-| `UNSUPPORTED_SITE` | 3 | yt-dlp không hỗ trợ URL |
-| `VIDEO_UNAVAILABLE` | 4 | Video đã xóa hoặc không tồn tại |
-| `LOGIN_REQUIRED` | 5 | Nội dung private hoặc cần đăng nhập |
-| `RATE_LIMITED` | 6 | Nền tảng giới hạn tần suất |
-| `NETWORK_ERROR` | 7 | Timeout hoặc lỗi mạng tạm thời |
-| `FFMPEG_MISSING` | 8 | Thiếu FFmpeg hoặc ffprobe |
-| `POSTPROCESS_ERROR` | 9 | Ghép hoặc xác minh media thất bại |
-| `WRITE_ERROR` | 10 | Không thể ghi output |
+| Error code          | Exit code | Ý nghĩa                                                        |
+| ------------------- | --------: | -------------------------------------------------------------- |
+| `UNKNOWN_ERROR`     |         1 | Lỗi chưa phân loại                                             |
+| `INVALID_URL`       |         2 | URL không hợp lệ                                               |
+| `UNSUPPORTED_SITE`  |         3 | yt-dlp không hỗ trợ URL                                        |
+| `VIDEO_UNAVAILABLE` |         4 | Video đã xóa hoặc không tồn tại                                |
+| `LOGIN_REQUIRED`    |         5 | Nội dung private hoặc cần đăng nhập                            |
+| `RATE_LIMITED`      |         6 | Nền tảng giới hạn tần suất                                     |
+| `NETWORK_ERROR`     |         7 | Timeout hoặc lỗi mạng tạm thời                                 |
+| `FFMPEG_MISSING`    |         8 | Thiếu FFmpeg hoặc ffprobe                                      |
+| `POSTPROCESS_ERROR` |         9 | Ghép hoặc xác minh media thất bại                              |
+| `WRITE_ERROR`       |        10 | Không thể ghi output                                           |
+| `DUBBING_ERROR`     |        11 | Nhận diện, dịch, tạo giọng hoặc xuất video lồng tiếng thất bại |
 
 Đọc metadata mà không tải video:
 
@@ -127,3 +179,5 @@ Chạy nhanh bốn URL smoke test hiện tại (metadata, download, video và au
 
 Tham số đầu tiên nhận `all`, `facebook`, `instagram`, `tiktok` hoặc `douyin`. Có thể
 override URL/profile bằng các biến `VD_SMOKE_*` được mô tả trong checklist Phase 7.
+
+.venv/bin/python -m video_downloader ui

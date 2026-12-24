@@ -11,6 +11,7 @@ from typing import cast
 import pytest
 
 from video_downloader.downloader import DownloaderService
+from video_downloader.dubbing.media import inspect_video
 from video_downloader.errors import LoginRequiredError, VideoUnavailableError
 from video_downloader.media_probe import MediaProbe
 from video_downloader.models import Browser
@@ -72,8 +73,9 @@ def test_live_quality_selection(tmp_path: Path, quality: str) -> None:
     media = MediaProbe().inspect(file_path)
 
     assert media.video_streams > 0
-    if quality == "720" and media.height is not None:
-        assert media.height <= 720
+    if quality == "720":
+        details = inspect_video(file_path)
+        assert min(details.width, details.height) <= 720
 
 
 def test_live_quality_falls_back_below_720(tmp_path: Path) -> None:

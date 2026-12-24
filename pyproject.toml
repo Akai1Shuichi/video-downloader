@@ -16,6 +16,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+dub = [
+    "deep-translator>=1.11,<2",
+    "edge-tts>=7.2,<8",
+    "faster-whisper>=1.1,<2",
+    "sherpa-onnx>=1.12,<2",
+]
+ui = [
+    "PyQt6>=6.6,<7",
+]
 dev = [
     "pytest>=8.0,<9",
     "ruff>=0.9,<1",

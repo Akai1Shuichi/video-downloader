@@ -4,6 +4,7 @@ import pytest
 from yt_dlp.utils import DownloadError as YtDlpDownloadError
 
 from video_downloader.adapters.yt_dlp_adapter import YtDlpAdapter
+from video_downloader.browser_resolver import DouyinMediaInfo, DouyinStream
 from video_downloader.errors import DownloadError, FfmpegMissingError, VideoUnavailableError
 from video_downloader.media_probe import MediaProbeResult
 from video_downloader.progress import ProgressStatus
@@ -60,13 +61,10 @@ def test_adapter_uses_best_format_and_returns_downloaded_path(
     )
 
     download_options = captured_options[0]
-    assert download_options["format"] == (
-        "bv*[height<=720]+ba/b[height<=720]/"
-        "bv*[height<=?720]+ba/b[height<=?720]"
-    )
+    assert download_options["format"] == "bv*+ba/b"
     assert download_options["format_sort"] == [
         "vcodec:h264",
-        "res",
+        "res:720",
         "fps",
         "acodec:aac",
         "ext:mp4:m4a",
@@ -155,37 +153,6 @@ def test_adapter_stops_before_extraction_when_ffmpeg_is_missing(tmp_path: Path) 
         )
 
 
-def test_adapter_rejects_unknown_height_fallback_above_cap(
-    monkeypatch, tmp_path: Path
-) -> None:
-    downloaded_file = tmp_path / "too-large.mp4"
-    downloaded_file.write_bytes(b"video")
-
-    class FakeYoutubeDL:
-        def __init__(self, _options) -> None:
-            self.params = _options
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args) -> None:
-            return None
-
-        def extract_info(self, _url: str, *, download: bool):
-            if not download:
-                return {"id": "abc", "title": "Unknown dimensions"}
-
-        def process_info(self, info) -> None:
-            info["filepath"] = str(downloaded_file)
-
-    monkeypatch.setattr("video_downloader.adapters.yt_dlp_adapter.YoutubeDL", FakeYoutubeDL)
-
-    with pytest.raises(DownloadError, match="1080p.*720p limit"):
-        YtDlpAdapter(media_probe=FakeMediaProbe(height=1080)).download(
-            "https://example.com/video", tmp_path, quality="720"
-        )
-
-
 def test_adapter_emits_download_merge_and_verify_events(monkeypatch, tmp_path: Path) -> None:
     downloaded_file = tmp_path / "merged.mp4"
     downloaded_file.write_bytes(b"video")
@@ -233,3 +200,61 @@ def test_adapter_emits_download_merge_and_verify_events(monkeypatch, tmp_path: P
         ProgressStatus.MERGING,
         ProgressStatus.VERIFYING,
     ]
+
+
+class DouyinBlockedYoutubeDL:
+    def __init__(self, _options) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args) -> None:
+        return None
+
+    def extract_info(self, _url: str, *, download: bool):
+        raise YtDlpDownloadError("ERROR: Fresh cookies are needed")
+
+
+def test_douyin_fallback_uses_the_requested_quality(monkeypatch, tmp_path: Path) -> None:
+    streams = tuple(
+        DouyinStream((f"https://cdn.example/{size}",), size, 1, True) for size in (540, 720, 1080)
+    )
+    media = DouyinMediaInfo("Title", "77", 9, "Creator", None, streams)
+    monkeypatch.setattr(
+        "video_downloader.adapters.yt_dlp_adapter.YoutubeDL", DouyinBlockedYoutubeDL
+    )
+    monkeypatch.setattr(
+        "video_downloader.browser_resolver.resolve_douyin_via_browser", lambda _url: media
+    )
+    fetched = []
+
+    def fetch(_self, urls, target: Path) -> None:
+        fetched.append(urls)
+        target.write_bytes(b"video")
+
+    monkeypatch.setattr(YtDlpAdapter, "_fetch_file", fetch)
+    infos = []
+    adapter = YtDlpAdapter(media_probe=FakeMediaProbe(), info_callback=infos.append)
+    path = adapter.download("https://www.douyin.com/video/77", tmp_path, quality="720")
+
+    assert fetched == [("https://cdn.example/720",)]
+    assert path.name == "Title [720p] [77].mp4"
+    assert infos[0]["title"] == "Title"
+
+
+def test_private_douyin_video_is_not_reported_as_a_cookie_problem(
+    monkeypatch, tmp_path: Path
+) -> None:
+    def resolve(_url: str):
+        raise VideoUnavailableError("This Douyin video is private")
+
+    monkeypatch.setattr(
+        "video_downloader.adapters.yt_dlp_adapter.YoutubeDL", DouyinBlockedYoutubeDL
+    )
+    monkeypatch.setattr("video_downloader.browser_resolver.resolve_douyin_via_browser", resolve)
+
+    with pytest.raises(VideoUnavailableError, match="private"):
+        YtDlpAdapter(media_probe=FakeMediaProbe()).download(
+            "https://www.douyin.com/video/77", tmp_path
+        )

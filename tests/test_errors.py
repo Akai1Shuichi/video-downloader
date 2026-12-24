@@ -53,6 +53,7 @@ def test_all_required_error_codes_exist() -> None:
         "FFMPEG_MISSING",
         "POSTPROCESS_ERROR",
         "WRITE_ERROR",
+        "DUBBING_ERROR",
         "UNKNOWN_ERROR",
     }
     assert InvalidUrlError("bad URL").exit_code == 2
